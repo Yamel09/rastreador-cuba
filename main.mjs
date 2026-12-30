@@ -1,5 +1,7 @@
-// @ts-nocheck
-// Aviones y navíos de EE. UU. cerca de Cuba. Un solo archivo para Deno Deploy.
+import http from "node:http";
+import { gzipSync } from "node:zlib";
+
+// Aviones y navíos de EE. UU. cerca de Cuba. Un solo archivo, sin dependencias. Node 20 o superior: node main.mjs
 // Aviones: adsb.fi y adsb.lol (uso personal, no comercial). Navíos: USNI News y prensa.
 
 // Navíos citados por la prensa. Edita esta lista cuando haya un avistamiento nuevo.
@@ -122,17 +124,6 @@ async function navios() {
 const ICONO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#0b3c5d"/><path transform="translate(6 6) scale(1.5)" fill="#fff" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.500 5v2.200L13.500 14v5l2.600 1.800v1.700L12 21.400l-4.100 1.100v-1.700l2.600-1.800v-5L2 16.200V14l8.500-5V4.500c0-1.800.600-3 1.500-3z"/></svg>`;
 const MANIFIESTO = { name: "Aviones y navíos cerca de Cuba", short_name: "Cuba en vivo", start_url: "/", display: "standalone",
   background_color: "#ffffff", theme_color: "#0b3c5d", icons: [{ src: "/icono.svg", sizes: "any", type: "image/svg+xml" }] };
-
-const json = (x) => Response.json(x, { headers: { "Cache-Control": "no-store" } });
-Deno.serve(async (req) => {
-  const ruta = new URL(req.url).pathname;
-  if (ruta === "/") return new Response(PAGINA, { headers: { "Content-Type": "text/html; charset=utf-8" } });
-  if (ruta === "/api/aviones") return json(await aviones());
-  if (ruta === "/api/navios") return json(await navios());
-  if (ruta === "/manifest.json") return json(MANIFIESTO);
-  if (ruta === "/icono.svg") return new Response(ICONO, { headers: { "Content-Type": "image/svg+xml" } });
-  return new Response("No encontrado", { status: 404 });
-});
 
 const PAGINA = `<!DOCTYPE html>
 <html lang="es"><head><meta charset="utf-8">
@@ -294,3 +285,26 @@ document.addEventListener('click',e=>{
 });
 encuadrar();pintar();leer();barcos();
 }</script></body></html>`;
+
+const JSN = "application/json; charset=utf-8";
+http.createServer(async (req, res) => {
+  const manda = (cuerpo, tipo, codigo = 200) => {
+    const cab = { "Content-Type": tipo, "Cache-Control": "no-store", "Vary": "Accept-Encoding" };
+    // Comprimir ahorra datos del celular y del plan gratuito
+    if (/\bgzip\b/.test(req.headers["accept-encoding"] ?? "")) { cuerpo = gzipSync(cuerpo); cab["Content-Encoding"] = "gzip"; }
+    res.writeHead(codigo, cab);
+    res.end(cuerpo);
+  };
+  try {
+    const ruta = req.url.split("?")[0];
+    if (ruta === "/") return manda(PAGINA, "text/html; charset=utf-8");
+    if (ruta === "/api/aviones") return manda(JSON.stringify(await aviones()), JSN);
+    if (ruta === "/api/navios") return manda(JSON.stringify(await navios()), JSN);
+    if (ruta === "/manifest.json") return manda(JSON.stringify(MANIFIESTO), JSN);
+    if (ruta === "/icono.svg") return manda(ICONO, "image/svg+xml");
+    manda("No encontrado", "text/plain; charset=utf-8", 404);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) manda("Error interno", "text/plain; charset=utf-8", 500);
+  }
+}).listen(process.env.PORT || 8000, "0.0.0.0", () => console.log("Rastreador en marcha"));
