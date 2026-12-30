@@ -32,6 +32,18 @@ const AGENTE = { "User-Agent": "RastreadorCuba/2.0 (uso personal)" };
 const num = (x) => typeof x === "number" && isFinite(x) ? x : null;
 const ahora = () => Math.floor(Date.now() / 1000);
 
+// Espacio aéreo soberano de Cuba: 12 millas náuticas desde las líneas de base del Decreto-Ley 1 de 1977 [lat, lon].
+// No es la FIR Habana, que es mucho mayor y cubre aguas internacionales.
+const LIMITE = [[21.939,-85.154],[22.018,-85.118],[22.075,-85.06],[22.252,-84.943],[22.386,-84.878],[22.568,-84.695],[22.68,-84.535],[22.755,-84.384],[22.843,-84.254],[22.899,-84.144],[22.919,-84.065],[23.087,-83.685],[23.167,-83.355],[23.199,-83.268],[23.202,-83.192],[23.331,-82.493],[23.394,-82.25],[23.385,-82.144],[23.4,-82.023],[23.389,-81.96],[23.482,-80.915],[23.423,-80.284],[23.404,-80.225],[23.132,-79.672],[22.882,-78.828],[22.74,-78.293],[22.664,-78.077],[22.525,-77.753],[22.328,-77.505],[21.818,-76.993],[21.454,-76.262],[21.311,-75.631],[20.794,-74.627],[20.425,-74.019],[20.37,-73.971],[20.299,-73.936],[20.227,-73.918],[20.17,-73.922],[20.105,-73.944],[20.057,-73.975],[19.93,-74.102],[19.886,-74.177],[19.869,-74.236],[19.869,-74.304],[19.698,-75.067],[19.682,-75.286],[19.68,-75.531],[19.696,-75.652],[19.761,-75.898],[19.752,-75.992],[19.777,-76.184],[19.757,-76.322],[19.744,-76.513],[19.746,-76.69],[19.692,-76.926],[19.688,-77.133],[19.653,-77.335],[19.626,-77.677],[19.638,-77.778],[19.662,-77.853],[19.697,-77.9],[20.349,-78.459],[20.617,-79.048],[20.882,-79.452],[20.94,-79.563],[21.09,-79.72],[21.396,-79.954],[21.427,-81.074],[21.38,-81.608],[21.274,-82.186],[21.237,-82.922],[21.286,-83.168],[21.689,-84.048],[21.577,-84.37],[21.552,-84.486],[21.555,-84.554],[21.636,-84.98],[21.69,-85.082],[21.751,-85.134],[21.848,-85.168],[21.939,-85.154]];
+function dentroDeCuba(lat, lon) {
+  let d = false;
+  for (let i = 0, j = LIMITE.length - 1; i < LIMITE.length; j = i++) {
+    const [a, b] = LIMITE[i], [c, e] = LIMITE[j];
+    if ((a > lat) !== (c > lat) && lon < (e - b) * (lat - a) / (c - a) + b) d = !d;
+  }
+  return d;
+}
+
 function limpiar(j) {
   const lista = j.ac ?? j.aircraft;
   if (!Array.isArray(lista)) throw new Error("respuesta sin aeronaves");
@@ -44,7 +56,8 @@ function limpiar(j) {
     const tipo = String(a.t ?? "").trim().toUpperCase(), tierra = a.alt_baro === "ground";
     const [rol, nombre] = POR_TIPO[tipo] ?? ["otro", String(a.desc || tipo || "Tipo no identificado")];
     sale.push({ hex, vuelo: String(a.flight ?? "").trim(), matricula: String(a.r ?? "").trim(), tipo, nombre, rol,
-      lat, lon, tierra, alt: tierra ? 0 : num(a.alt_baro), vel: num(a.gs), rumbo: num(a.track) ?? num(a.true_heading) });
+      lat, lon, tierra, alt: tierra ? 0 : num(a.alt_baro), vel: num(a.gs), rumbo: num(a.track) ?? num(a.true_heading),
+      cuba: dentroDeCuba(lat, lon) });
   }
   return sale;
 }
@@ -69,7 +82,7 @@ async function aviones() {
     pidiendo = leerAviones().finally(() => pidiendo = null);
   }
   if (pidiendo) await pidiendo;
-  return { ...aire, ahora: ahora() };
+  return { ...aire, ahora: ahora(), avisos: { activo: !!CANAL, despierto: DESPIERTO, desde: ARRANQUE, lista: registro } };
 }
 
 const texto = (h) => h.replace(/<\/(p|h\d|li|div|figcaption)>|<br[^>]*>/gi, " ").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
@@ -123,7 +136,113 @@ async function leerNavios() {
 async function navios() {
   if (!pidiendoMar && ahora() - mar.t > 3600) pidiendoMar = leerNavios().finally(() => pidiendoMar = null);
   if (pidiendoMar) await pidiendoMar;
-  return { vistos: VISTOS, flota: mar.flota, noticias: mar.noticias };
+  return { limite: LIMITE, vistos: VISTOS, flota: mar.flota, noticias: mar.noticias };
+}
+
+// ---- Avisos al celular ----
+// NTFY_TOPIC: nombre secreto del canal de ntfy. Va en las variables de Render, nunca en este archivo.
+// MANTENER_DESPIERTO=si: la app se visita a sí misma para que el plan gratuito no la duerma.
+const CANAL = /^[-_A-Za-z0-9]{8,64}$/.test(process.env.NTFY_TOPIC?.trim() ?? "") ? process.env.NTFY_TOPIC.trim() : "";
+const URL_APP = process.env.RENDER_EXTERNAL_URL || "";
+const DESPIERTO = /^s[ií]$/i.test(process.env.MANTENER_DESPIERTO?.trim() ?? "") && !!URL_APP;
+const CADA = Number(process.env.VIGILAR_CADA_MS) || 20000;
+const ARRANQUE = ahora();
+const PAUSA = 1800;      // segundos fuera o sin señal antes de volver a avisar del mismo avión
+const SIN_DATOS = 900;   // segundos sin fuentes antes de avisar del corte
+
+const LUGARES = [["La Habana", 23.13, -82.36], ["Pinar del Río", 22.42, -83.7], ["cabo San Antonio", 21.87, -84.95],
+  ["Varadero", 23.15, -81.25], ["Isla de la Juventud", 21.7, -82.8], ["Cienfuegos", 22.15, -80.45], ["Santa Clara", 22.4, -79.97],
+  ["Cayo Coco", 22.5, -78.4], ["Ciego de Ávila", 21.85, -78.77], ["Camagüey", 21.38, -77.92], ["Las Tunas", 20.96, -76.95],
+  ["Holguín", 20.89, -76.26], ["Manzanillo", 20.34, -77.12], ["cabo Cruz", 19.84, -77.72], ["Santiago de Cuba", 20.02, -75.83],
+  ["Guantánamo", 20.14, -75.21], ["la base de Guantánamo", 19.91, -75.15], ["Baracoa", 20.35, -74.5]];
+function km(a, b, c, d) {
+  const r = Math.PI / 180, x = (d - b) * r * Math.cos((a + c) / 2 * r), y = (c - a) * r;
+  return Math.hypot(x, y) * 6371;
+}
+function lugar(a) {
+  const [n, d] = LUGARES.map(([n, x, y]) => [n, km(a.lat, a.lon, x, y)]).sort((p, q) => p[1] - q[1])[0];
+  return d < 8 ? "sobre " + n : "a " + Math.round(d) + " km de " + n;
+}
+const deBase = (a) => km(a.lat, a.lon, 19.91, -75.15) < 45;
+
+const registro = [], pendientes = [], casos = new Map();
+let enviando = false, corte = false;
+function encolar(title, message, priority, tags) {
+  if (!CANAL) return;
+  pendientes.push({ topic: CANAL, title, message, priority, tags, ...(URL_APP && { click: URL_APP }) });
+  if (pendientes.length > 20) pendientes.shift();
+}
+async function enviar() {
+  if (enviando) return;
+  enviando = true;
+  try {
+    while (pendientes.length) {
+      const m = pendientes[0];
+      const r = await fetch("https://ntfy.sh/", { method: "POST", body: JSON.stringify(m),
+        headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(12000) });
+      await r.body?.cancel();
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      if (pendientes[0] === m) pendientes.shift();
+    }
+  } catch (e) { console.log("ntfy no aceptó el aviso, se reintentará:", e.message); }
+  finally { enviando = false; }
+}
+
+let revisado = 0;
+async function vigilar() {
+  await aviones();
+  const t = ahora();
+  if (aire.ultimo_ok > revisado) {
+    revisado = aire.ultimo_ok;
+    const entran = [], vistos = new Set();
+    for (const a of aire.aviones) {
+      vistos.add(a.hex);
+      const c = casos.get(a.hex) ?? { veces: 0, ultimo: 0, avisado: false, pos: "" };
+      if (a.cuba && !a.tierra) {
+        // Pide dos posiciones distintas seguidas para no avisar por un dato suelto erróneo
+        const pos = a.lat + "," + a.lon;
+        if (pos !== c.pos) { c.veces++; c.pos = pos; }
+        c.ultimo = t;
+        if (c.veces >= 2 && !c.avisado) { c.avisado = true; entran.push(a); }
+        casos.set(a.hex, c);
+      } else if (!c.avisado) casos.delete(a.hex);
+    }
+    for (const [h, c] of casos) {
+      if (!vistos.has(h) && !c.avisado && t - c.ultimo > 120) casos.delete(h);
+      if (c.avisado && t - c.ultimo > PAUSA) casos.delete(h);
+    }
+    if (entran.length) {
+      const fila = (a) => {
+        const datos = [a.alt == null ? "" : Math.round(a.alt * 0.3048) + " m", a.vel == null ? "" : Math.round(a.vel * 1.852) + " km/h"];
+        return `${a.vuelo || a.matricula || a.hex.toUpperCase()} · ${a.nombre}, ${lugar(a)}` +
+          (datos.some(Boolean) ? ` (${datos.filter(Boolean).join(", ")})` : "") + (deBase(a) ? ". Puede ser tráfico normal de la base." : "");
+      };
+      for (const a of entran) registro.unshift({ ts: t, hex: a.hex, vuelo: a.vuelo || a.matricula || a.hex.toUpperCase(),
+        nombre: a.nombre, lugar: lugar(a), base: deBase(a) });
+      registro.length = Math.min(registro.length, 50);
+      const soloBase = entran.every(deBase);
+      encolar(entran.length > 1 ? entran.length + " aviones de EE. UU. en espacio aéreo cubano" : "Avión de EE. UU. en espacio aéreo cubano",
+        entran.slice(0, 12).map(fila).join("\n") + (entran.length > 12 ? `\nY ${entran.length - 12} más.` : ""), soloBase ? 3 : 5, ["airplane"]);
+    }
+  }
+  const sin = t - Math.max(aire.ultimo_ok, ARRANQUE);
+  if (sin > SIN_DATOS && !corte) {
+    corte = true;
+    encolar("El rastreador se quedó sin datos", "Las fuentes de aviones no responden. Mientras tanto no habrá avisos, aunque haya vuelos.", 3, ["warning"]);
+  } else if (corte && aire.ultimo_ok && t - aire.ultimo_ok < 60) {
+    corte = false;
+    encolar("El rastreador volvió a recibir datos", "La vigilancia sigue.", 2, ["white_check_mark"]);
+  }
+  await enviar();
+}
+function arrancar() {
+  if (CANAL) encolar("Avisos activados", DESPIERTO ? "Vigilando el espacio aéreo cubano día y noche."
+    : "Vigilando solo mientras la app esté despierta. Se duerme tras 15 minutos sin visitas.", 2, ["eyes"]);
+  const vuelta = () => vigilar().catch((e) => console.error("vigilar:", e.message)).finally(() => setTimeout(vuelta, CADA));
+  vuelta();
+  if (DESPIERTO) setInterval(() => fetch(URL_APP + "/salud", { signal: AbortSignal.timeout(20000) })
+    .then((r) => r.body?.cancel()).catch(() => {}), 600000);
+  console.log("Rastreador en marcha. Avisos:", CANAL ? "sí" : "no", "· Siempre despierto:", DESPIERTO ? "sí" : "no");
 }
 
 const ICONO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#0b3c5d"/><path transform="translate(6 6) scale(1.5)" fill="#fff" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.500 5v2.200L13.500 14v5l2.600 1.800v1.700L12 21.400l-4.100 1.100v-1.700l2.600-1.800v-5L2 16.200V14l8.500-5V4.500c0-1.800.600-3 1.500-3z"/></svg>`;
@@ -176,7 +295,7 @@ a{color:#0b5a8f}.leaflet-popup-content{font:14px/1.45 system-ui,sans-serif}
 <div class="botones" id="zonas" aria-label="Zona"></div>
 <div class="botones" id="roles" aria-label="Tipo de avión"></div>
 <div id="lista"></div>
-<h2>Entradas recientes a la zona de Cuba</h2><ul id="nov"></ul>
+<h2>Entradas al espacio aéreo cubano</h2><p class="aviso" id="avi"></p><ul id="nov"></ul>
 <p class="aviso">Datos: <a href="https://adsb.lol">adsb.lol</a> y <a href="https://adsb.fi">adsb.fi</a>. El tipo de avión y su función son aproximados. Uso personal, no comercial.</p>
 </section>
 <section id="mar" hidden>
@@ -208,7 +327,7 @@ const hora=t=>new Date(t*1000).toLocaleTimeString('es',{hour:'2-digit',minute:'2
 const nombre=a=>a.vuelo||a.matricula||a.hex.toUpperCase();
 const datos=a=>a.tierra?'En tierra':[a.alt==null?'':Math.round(a.alt*.3048).toLocaleString('es')+' m',a.vel==null?'':Math.round(a.vel*1.852)+' km/h'].filter(Boolean).join(' · ');
 const icono=(a,gris)=>L.divIcon({className:'av',iconSize:[28,28],html:\`<svg width="28" height="28" viewBox="0 0 24 24" style="opacity:\${gris?.45:1};transform:rotate(\${Number(a.rumbo)||0}deg)"><path fill="\${ROL[a.rol][1]}" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.5 5v2.2L13.5 14v5l2.6 1.8v1.7L12 21.4l-4.1 1.1v-1.7l2.6-1.8v-5L2 16.2V14l8.5-5V4.500c0-1.800.600-3 1.500-3z"/></svg>\`});
-const ficha=(a,p)=>\`<strong>\${esc(nombre(a))}</strong><br>\${esc(a.nombre)} · \${ROL[a.rol][0]}<br>\${esc(datos(a))}<br>\${p?'Señal perdida, visto a las '+hora(a.ts):'Matrícula '+esc(a.matricula||'desconocida')}<br><a target="_blank" rel="noopener" href="https://adsb.lol/?icao=\${esc(a.hex)}">Ver en adsb.lol</a>\`;
+const ficha=(a,p)=>\`<strong>\${esc(nombre(a))}</strong><br>\${esc(a.nombre)} · \${ROL[a.rol][0]}<br>\${esc(datos(a))}<br>\${a.cuba&&!a.tierra?'<strong>Dentro del espacio aéreo cubano</strong><br>':''}\${p?'Señal perdida, visto a las '+hora(a.ts):'Matrícula '+esc(a.matricula||'desconocida')}<br><a target="_blank" rel="noopener" href="https://adsb.lol/?icao=\${esc(a.hex)}">Ver en adsb.lol</a>\`;
 function pintar(){
   $('zonas').innerHTML=Object.entries(ZONA).map(([k,v])=>\`<button data-z="\${k}" aria-pressed="\${k===zona}">\${v[0]}</button>\`).join('');
   if(!d)return;
@@ -235,27 +354,27 @@ function pintar(){
     }
     for(const h in marcas)if(!usados.has(h)){capa.removeLayer(marcas[h]);delete marcas[h]}
   }
-  $('nov').innerHTML=d.novedades.map(x=>\`<li><strong>\${esc(x.vuelo)}</strong> \${esc(x.nombre)}<small>\${hora(x.ts)}</small></li>\`).join('')||'<li><small>Ninguna desde que abriste la página.</small></li>';
+  const v=d.avisos;
+  $('avi').textContent=(v.activo?(v.despierto?'Avisos al celular activos, día y noche.':'Avisos al celular activos solo mientras la app está despierta.'):'Avisos al celular sin configurar.')+' El límite es la línea roja: 12 millas náuticas. Registro desde el '+new Date(v.desde*1000).toLocaleString('es',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.';
+  $('nov').innerHTML=v.lista.map(x=>\`<li><strong>\${esc(x.vuelo)}</strong> \${esc(x.nombre)}<small>\${new Date(x.ts*1000).toLocaleString('es',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} · \${esc(x.lugar)}\${x.base?' · puede ser tráfico de la base':''}</small></li>\`).join('')||'<li><small>Ninguna detectada.</small></li>';
 }
 let mem={};
 try{mem=JSON.parse(localStorage.getItem('mem'))||{}}catch{}
-mem.vistos??={};mem.nov??=[];mem.t??=0;
+mem.vistos??={};delete mem.nov;mem.t??=0;
 // El telefono guarda las rutas y las senales perdidas de la ultima hora
 function recordar(x){
-  const t=x.ultimo_ok,hay=new Set(x.aviones.map(a=>a.hex)),C=ZONA.cuba[1],R=ZONA.region[1],q=(a,z)=>a.lat>=z[0]&&a.lat<=z[1]&&a.lon>=z[2]&&a.lon<=z[3];
+  const t=x.ultimo_ok,hay=new Set(x.aviones.map(a=>a.hex)),R=ZONA.region[1],q=(a,z)=>a.lat>=z[0]&&a.lat<=z[1]&&a.lon>=z[2]&&a.lon<=z[3];
   if(t>mem.t){
-    const seguido=t-mem.t<900;
     for(const a of x.aviones)if(q(a,R)){
-      const v=mem.vistos[a.hex],cub=q(a,C)&&!a.tierra;
-      if(cub&&seguido&&!(v&&v.cuba>t-900))mem.nov.unshift({ts:t,vuelo:nombre(a),nombre:a.nombre});
+      const v=mem.vistos[a.hex];
       const r=(v?.r||[]).filter(y=>y[2]>t-3600);r.push([+a.lat.toFixed(3),+a.lon.toFixed(3),t]);
-      mem.vistos[a.hex]={a:{...a,ts:t},r:r.slice(-200),cuba:cub?t:v?.cuba||0};
+      mem.vistos[a.hex]={a:{...a,ts:t},r:r.slice(-200)};
     }
     for(const h in mem.vistos)if(mem.vistos[h].a.ts<t-3600)delete mem.vistos[h];
-    mem.nov=mem.nov.filter(n=>n.ts>t-86400).slice(0,30);mem.t=t;
+    mem.t=t;
     try{localStorage.setItem('mem',JSON.stringify(mem))}catch{}
   }
-  x.novedades=mem.nov;x.rastros={};x.perdidos=[];
+  x.rastros={};x.perdidos=[];
   for(const h in mem.vistos){const v=mem.vistos[h];x.rastros[h]=v.r.map(y=>[y[0],y[1]]);if(t&&!hay.has(h))x.perdidos.push(v.a)}
   return x;
 }
@@ -267,6 +386,7 @@ async function barcos(){
   $('vistos').innerHTML=b.vistos.map(v=>\`<div class="barco"><strong>\${esc(v.nombre)}</strong><br>\${esc(v.clase)}. \${esc(v.nota)}<small>Dato del \${fecha(v.fecha)} · \${link(v.url,v.medio)}</small></div>\`).join('');
   $('flota').innerHTML=b.flota?\`<p class="aviso">Informe del \${fecha(b.flota.fecha)} · \${link(b.flota.url,'leer en USNI')}</p>\`+(b.flota.naves.map(n=>\`<div class="barco"><strong>\${esc(n.nombre)}</strong> (\${esc(n.casco)})<small>\${esc(n.zona)}</small></div>\`).join('')||'<p class="aviso">El informe no nombra navíos en el Caribe.</p>'):'<p class="aviso">USNI no respondió. <a target="_blank" rel="noopener" href="https://news.usni.org/category/fleet-tracker">Abrir el informe</a></p>';
   $('notis').innerHTML=b.noticias.map(n=>\`<div class="barco">\${link(n.url,n.titulo)}<small>\${fecha(n.fecha)} · en inglés</small></div>\`).join('')||'<p class="aviso">Sin noticias recientes.</p>';
+  if(mapa&&!barcosOk)L.polygon(b.limite,{color:'#c2261c',weight:2,fill:false,interactive:false}).addTo(mapa);
   if(mapa&&!barcosOk)for(const v of b.vistos)if(v.lat)L.circle([v.lat,v.lon],{radius:v.radio*1000,color:'#0b3c5d',weight:2,dashArray:'6 5',fillOpacity:.1}).bindPopup(\`<strong>\${esc(v.nombre)}</strong><br>Zona aproximada, no posición actual<br>Dato del \${fecha(v.fecha)}\`).addTo(mapa);
   barcosOk=true;setTimeout(barcos,1800000);
 }
@@ -305,6 +425,7 @@ http.createServer(async (req, res) => {
     if (ruta === "/") return manda(PAGINA, "text/html; charset=utf-8");
     if (ruta === "/api/aviones") return manda(JSON.stringify(await aviones()), JSN);
     if (ruta === "/api/navios") return manda(JSON.stringify(await navios()), JSN);
+    if (ruta === "/salud") return manda("ok", "text/plain");
     if (ruta === "/manifest.json") return manda(JSON.stringify(MANIFIESTO), JSN);
     if (ruta === "/icono.svg") return manda(ICONO, "image/svg+xml");
     manda("No encontrado", "text/plain; charset=utf-8", 404);
@@ -312,4 +433,4 @@ http.createServer(async (req, res) => {
     console.error(e);
     if (!res.headersSent) manda("Error interno", "text/plain; charset=utf-8", 500);
   }
-}).listen(process.env.PORT || 8000, "0.0.0.0", () => console.log("Rastreador en marcha"));
+}).listen(process.env.PORT || 8000, "0.0.0.0", arrancar);
