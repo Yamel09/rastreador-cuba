@@ -82,7 +82,7 @@ async function aviones() {
     pidiendo = leerAviones().finally(() => pidiendo = null);
   }
   if (pidiendo) await pidiendo;
-  return { ...aire, ahora: ahora(), avisos: { activo: !!CANAL, despierto: DESPIERTO, desde: ARRANQUE, lista: registro, envio: { ...envio, pendientes: pendientes.length, largo: CANAL.length, cuenta: !!FICHA } } };
+  return { ...aire, ahora: ahora(), avisos: { activo: hayDestino(), via: TG ? "Telegram" : CANAL ? "ntfy" : "", falta: !!TG && !chat ? "start" : !!TG && !CHAT_FIJO ? "chat" : "", despierto: DESPIERTO, desde: ARRANQUE, lista: registro, envio: { ...envio, pendientes: pendientes.length } } };
 }
 
 const texto = (h) => h.replace(/<\/(p|h\d|li|div|figcaption)>|<br[^>]*>/gi, " ").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
@@ -140,11 +140,15 @@ async function navios() {
 }
 
 // ---- Avisos al celular ----
-// NTFY_TOPIC: nombre secreto del canal de ntfy. Va en las variables de Render, nunca en este archivo.
+// Todo esto va en las variables de Render, nunca en este archivo.
+// TELEGRAM_TOKEN: ficha del bot que da @BotFather. TELEGRAM_CHAT: número que el bot contesta al escribirle /start.
+// NTFY_TOPIC: alternativa sin Telegram. En Render suele fallar, porque ntfy cuenta su cupo diario por dirección compartida.
 // MANTENER_DESPIERTO=si: la app se visita a sí misma para que el plan gratuito no la duerma.
 const CANAL = /^[-_A-Za-z0-9]{8,64}$/.test(process.env.NTFY_TOPIC?.trim() ?? "") ? process.env.NTFY_TOPIC.trim() : "";
-// NTFY_TOKEN (opcional): ficha de una cuenta gratuita de ntfy, para tener cupo propio y no el compartido de Render.
-const FICHA = process.env.NTFY_TOKEN?.trim() ?? "";
+const TG = /^\d+:[-_A-Za-z0-9]{30,}$/.test(process.env.TELEGRAM_TOKEN?.trim() ?? "") ? process.env.TELEGRAM_TOKEN.trim() : "";
+const CHAT_FIJO = /^-?\d+$/.test(process.env.TELEGRAM_CHAT?.trim() ?? "") ? process.env.TELEGRAM_CHAT.trim() : "";
+let chat = CHAT_FIJO;
+const hayDestino = () => TG ? !!chat : !!CANAL;
 const URL_APP = process.env.RENDER_EXTERNAL_URL || "";
 const DESPIERTO = /^s[ií]$/i.test(process.env.MANTENER_DESPIERTO?.trim() ?? "") && !!URL_APP;
 const CADA = Number(process.env.VIGILAR_CADA_MS) || 20000;
@@ -171,9 +175,29 @@ const registro = [], pendientes = [], casos = new Map();
 let enviando = false, corte = false, esperar = 0, espera = 30;
 const envio = { ultimo: 0, enviados: 0, error: null };
 function encolar(title, message, priority, tags) {
-  if (!CANAL) return;
-  pendientes.push({ topic: CANAL, title, message, priority, tags, ...(URL_APP && { click: URL_APP }) });
+  if (!hayDestino()) return;
+  pendientes.push({ title, message, priority, tags });
   if (pendientes.length > 20) pendientes.shift();
+}
+const telegram = (metodo, datos) => fetch(`https://api.telegram.org/bot${TG}/${metodo}`, { method: "POST",
+  headers: { "Content-Type": "application/json" }, body: JSON.stringify(datos), signal: AbortSignal.timeout(12000) });
+// Mientras falte TELEGRAM_CHAT, espera a que alguien le escriba /start al bot y usa esa conversación
+let leido = 0;
+async function buscarChat() {
+  if (!TG || chat) return;
+  try {
+    const r = await telegram("getUpdates", { offset: leido + 1, timeout: 0, allowed_updates: ["message"] });
+    const j = await r.json();
+    if (!j.ok) throw new Error("Telegram: " + j.description);
+    envio.error = null;
+    for (const u of j.result) {
+      leido = u.update_id;
+      if (u.message?.chat?.type !== "private" || !/^\/start\b/.test(u.message.text ?? "")) continue;
+      chat = String(u.message.chat.id);
+      encolar("Conectado", "Tu número es " + chat + "\n\nPara que siga funcionando si la app se reinicia, agrégalo en Render, en Environment:\n\nTELEGRAM_CHAT = " + chat, 3, []);
+      break;
+    }
+  } catch (e) { envio.error = e.message; }
 }
 async function enviar() {
   if (enviando || !pendientes.length || ahora() < esperar) return;
@@ -181,14 +205,17 @@ async function enviar() {
   try {
     while (pendientes.length) {
       const m = pendientes[0];
-      const r = await fetch("https://ntfy.sh/", { method: "POST", body: JSON.stringify(m),
-        headers: { "Content-Type": "application/json", ...(FICHA && { Authorization: "Bearer " + FICHA }) }, signal: AbortSignal.timeout(12000) });
+      const r = TG
+        ? await telegram("sendMessage", { chat_id: chat, text: m.title + "\n\n" + m.message + (URL_APP ? "\n\n" + URL_APP : ""),
+          disable_notification: m.priority < 3, link_preview_options: { is_disabled: true } })
+        : await fetch("https://ntfy.sh/", { method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({ topic: CANAL, ...m, ...(URL_APP && { click: URL_APP }) }) });
       if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 200));
       await r.body?.cancel();
       if (pendientes[0] === m) pendientes.shift();
       envio.ultimo = ahora(); envio.enviados++; envio.error = null; espera = 30;
     }
-  } catch (e) { envio.error = e.message; esperar = ahora() + espera; espera = Math.min(espera * 2, 300); console.log("ntfy no aceptó el aviso, se reintentará:", e.message); }
+  } catch (e) { envio.error = e.message; esperar = ahora() + espera; espera = Math.min(espera * 2, 300); console.log("No se pudo enviar el aviso, se reintentará:", e.message); }
   finally { enviando = false; }
 }
 
@@ -237,16 +264,17 @@ async function vigilar() {
     corte = false;
     encolar("El rastreador volvió a recibir datos", "La vigilancia sigue.", 2, ["white_check_mark"]);
   }
+  await buscarChat();
   await enviar();
 }
 function arrancar() {
-  if (CANAL) encolar("Avisos activados", DESPIERTO ? "Vigilando el espacio aéreo cubano día y noche."
+  encolar("Avisos activados", DESPIERTO ? "Vigilando el espacio aéreo cubano día y noche."
     : "Vigilando solo mientras la app esté despierta. Se duerme tras 15 minutos sin visitas.", 2, ["eyes"]);
   const vuelta = () => vigilar().catch((e) => console.error("vigilar:", e.message)).finally(() => setTimeout(vuelta, CADA));
   vuelta();
   if (DESPIERTO) setInterval(() => fetch(URL_APP + "/salud", { signal: AbortSignal.timeout(20000) })
     .then((r) => r.body?.cancel()).catch(() => {}), 600000);
-  console.log("Rastreador en marcha. Avisos:", CANAL ? "sí" : "no", "· Siempre despierto:", DESPIERTO ? "sí" : "no");
+  console.log("Rastreador en marcha. Avisos:", TG ? "Telegram" : CANAL ? "ntfy" : "no", "· Siempre despierto:", DESPIERTO ? "sí" : "no");
 }
 
 const ICONO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#0b3c5d"/><path transform="translate(6 6) scale(1.5)" fill="#fff" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.500 5v2.200L13.500 14v5l2.600 1.800v1.700L12 21.400l-4.100 1.100v-1.700l2.600-1.800v-5L2 16.200V14l8.500-5V4.500c0-1.800.600-3 1.500-3z"/></svg>`;
@@ -359,7 +387,7 @@ function pintar(){
     for(const h in marcas)if(!usados.has(h)){capa.removeLayer(marcas[h]);delete marcas[h]}
   }
   const v=d.avisos;
-  $('avi').textContent=(v.activo?(v.despierto?'Avisos al celular activos, día y noche.':'Avisos al celular activos solo mientras la app está despierta.'):'Avisos al celular sin configurar.')+(v.envio.error?' Atención: ntfy está rechazando los avisos y no están llegando.':'')+' El límite es la línea roja: 12 millas náuticas. Registro desde el '+new Date(v.desde*1000).toLocaleString('es',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.';
+  $('avi').textContent=(v.falta==='start'?'Falta escribirle /start a tu bot de Telegram.':v.activo?(v.despierto?'Avisos al celular activos, día y noche.':'Avisos al celular activos solo mientras la app está despierta.'):'Avisos al celular sin configurar.')+(v.envio.error?' Atención: '+v.via+' está rechazando los avisos y no están llegando.':'')+' El límite es la línea roja: 12 millas náuticas. Registro desde el '+new Date(v.desde*1000).toLocaleString('es',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.';
   $('nov').innerHTML=v.lista.map(x=>\`<li><strong>\${esc(x.vuelo)}</strong> \${esc(x.nombre)}<small>\${new Date(x.ts*1000).toLocaleString('es',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} · \${esc(x.lugar)}\${x.base?' · puede ser tráfico de la base':''}</small></li>\`).join('')||'<li><small>Ninguna detectada.</small></li>';
 }
 let mem={};
