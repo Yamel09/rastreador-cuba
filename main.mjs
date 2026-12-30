@@ -106,14 +106,18 @@ function flotaDe(items) {
 }
 let mar = { t: 0, flota: null, noticias: [] }, pidiendoMar = null;
 async function leerNavios() {
+  // El canal del informe a veces se queda atrás, así que también se busca en el general
   const [f, n] = await Promise.allSettled([
-    articulos("https://news.usni.org/category/fleet-tracker/feed").then(flotaDe),
-    articulos("https://news.usni.org/feed").then((l) => l.filter((a) => REGION.test(a.titulo + " " + a.resumen))
-      .slice(0, 6).map(({ titulo, url, fecha }) => ({ titulo, url, fecha }))),
+    articulos("https://news.usni.org/category/fleet-tracker/feed"),
+    articulos("https://news.usni.org/feed"),
   ]);
-  const bien = f.status === "fulfilled" && n.status === "fulfilled";
   for (const r of [f, n]) if (r.status === "rejected") console.log("USNI:", r.reason?.message);
-  mar = { t: ahora() - (bien ? 0 : 3300), flota: f.value ?? mar.flota, noticias: n.value ?? mar.noticias };
+  const bien = f.status === "fulfilled" && n.status === "fulfilled";
+  const flota = flotaDe([...(n.value ?? []), ...(f.value ?? [])]);
+  const noticias = n.value?.filter((a) => REGION.test(a.titulo + " " + a.resumen)).slice(0, 6)
+    .map(({ titulo, url, fecha }) => ({ titulo, url, fecha }));
+  mar = { t: ahora() - (bien ? 0 : 3300), noticias: noticias ?? mar.noticias,
+    flota: flota && (!mar.flota || flota.fecha >= mar.flota.fecha) ? flota : mar.flota };
 }
 async function navios() {
   if (!pidiendoMar && ahora() - mar.t > 3600) pidiendoMar = leerNavios().finally(() => pidiendoMar = null);
