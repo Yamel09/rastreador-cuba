@@ -98,7 +98,8 @@ function flotaDe(items) {
     if (/^(in|off|near) /i.test(t)) zona = t;
     if (!REGION.test(zona)) continue;
     for (const m of texto(parte).matchAll(/\b(USS|USNS|USCGC) ([^()]{2,45}?) ?\(([A-Z][A-Z-]* ?-?\d+)\)/g)) {
-      if (!naves.has(m[3])) naves.set(m[3], { nombre: m[1] + " " + m[2], casco: m[3],
+      const casco = m[3].replace(/[ -]+(?=\d)/, "-");
+      if (!naves.has(casco)) naves.set(casco, { nombre: m[1] + " " + m[2], casco,
         zona: /caribbean/i.test(zona) ? "Mar Caribe" : zona });
     }
   }
