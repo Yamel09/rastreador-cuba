@@ -1,0 +1,296 @@
+// @ts-nocheck
+// Aviones y navíos de EE. UU. cerca de Cuba. Un solo archivo para Deno Deploy.
+// Aviones: adsb.fi y adsb.lol (uso personal, no comercial). Navíos: USNI News y prensa.
+
+// Navíos citados por la prensa. Edita esta lista cuando haya un avistamiento nuevo.
+// lat/lon/radio (km) dibujan una zona aproximada, nunca una posición exacta.
+const VISTOS = [
+  { nombre: "USS Hershel “Woody” Williams (ESB-4)", clase: "Base móvil expedicionaria",
+    nota: "Vista por última vez al sureste de la bahía de Guantánamo. El día 24 pasó a unos 12 km de la playa de Covarrubias, en Las Tunas.",
+    fecha: "2026-12-25T12:00:00-05:00", lat: 19.4, lon: -74.7, radio: 70, medio: "Periskopi / Reuters",
+    url: "https://periskopi.com/es/2026/12/buque-guerra-ee-uu-cuba-ejercicios-tensiones-politicas" },
+  { nombre: "USNS Comfort (T-AH-20)", clase: "Buque hospital",
+    nota: "Salió de Miami hacia el área del Comando Sur, en una misión médica. Sin posición publicada.",
+    fecha: "2026-12-25T12:00:00-05:00", medio: "USNI News",
+    url: "https://news.usni.org/2026/12/28/usni-news-fleet-and-marine-tracker-dec-28-2026" },
+];
+
+const FUENTES = [
+  ["adsb.fi", "https://opendata.adsb.fi/api/v2/mil"],
+  ["adsb.lol", "https://api.adsb.lol/v2/mil"],
+  ["adsb.lol (solo Cuba)", "https://api.adsb.lol/v2/lat/22.5/lon/-80/dist/250"],
+];
+// Códigos OACI que EE. UU. usa para aeronaves militares
+const HEX_MIN = 0xadf7c8, HEX_MAX = 0xafffff;
+const TIPOS = {"cisterna": {"K35R": "KC-135 Stratotanker", "K35E": "KC-135 Stratotanker", "K46A": "KC-46 Pegasus", "KC46": "KC-46 Pegasus", "B762": "KC-46 / Boeing 767", "DC10": "KC-10 Extender"}, "vigilancia": {"P8": "P-8A Poseidon", "Q4": "RQ-4 / MQ-4C (dron)", "U2": "U-2", "R135": "RC-135", "E3TF": "E-3 Sentry", "E3CF": "E-3 Sentry", "E6": "E-6B Mercury", "E2": "E-2 Hawkeye", "P3": "P-3 Orion", "E8": "E-8", "E737": "E-7", "Q9": "MQ-9 Reaper (dron)", "B350": "King Air 350 / MC-12", "BE20": "King Air 200 / C-12", "DH8C": "Dash 8 (vigilancia)", "DH8B": "Dash 8 (vigilancia)", "C144": "HC-144 Ocean Sentry", "CN35": "HC-144 Ocean Sentry"}, "combate": {"F35": "F-35", "F35LTNG": "F-35", "F22": "F-22", "F15": "F-15", "F16": "F-16", "F18S": "F/A-18", "F18H": "F/A-18", "F18": "F/A-18", "A10": "A-10", "AV8B": "AV-8B", "B52": "B-52", "B1": "B-1B", "B2": "B-2"}, "helicoptero": {"H60": "H-60 Black Hawk / Seahawk", "S70": "H-60", "H47": "CH-47 Chinook", "H64": "AH-64 Apache", "H53": "CH-53", "H53S": "CH-53", "V22": "V-22 Osprey", "AS65": "MH-65 Dolphin", "EC45": "UH-72 Lakota", "UH1Y": "UH-1Y", "H1": "UH-1"}, "transporte": {"C17": "C-17 Globemaster", "C5M": "C-5M Galaxy", "C5": "C-5 Galaxy", "C130": "C-130 Hercules", "C30J": "C-130J Hercules", "C40": "C-40", "B737": "C-40 / Boeing 737", "B752": "C-32 / Boeing 757", "GLF5": "C-37 / Gulfstream", "GA7C": "Gulfstream G700", "GLF4": "C-20 / Gulfstream", "GLF6": "Gulfstream G650", "LJ35": "C-21 Learjet", "C560": "UC-35 Citation", "GLEX": "Global / E-11"}, "entrenamiento": {"TEX2": "T-6 Texan II", "T38": "T-38 Talon", "BE40": "T-1 Jayhawk", "HAWK": "T-45 Goshawk", "T45": "T-45 Goshawk"}};
+const POR_TIPO = {};
+for (const rol in TIPOS) for (const c in TIPOS[rol]) POR_TIPO[c] = [rol, TIPOS[rol][c]];
+
+const AGENTE = { "User-Agent": "RastreadorCuba/2.0 (uso personal)" };
+const num = (x) => typeof x === "number" && isFinite(x) ? x : null;
+const ahora = () => Math.floor(Date.now() / 1000);
+
+function limpiar(j) {
+  const lista = j.ac ?? j.aircraft;
+  if (!Array.isArray(lista)) throw new Error("respuesta sin aeronaves");
+  const sale = [];
+  for (const a of lista) {
+    const hex = String(a.hex ?? "").toLowerCase();
+    if (!/^[0-9a-f]{6}$/.test(hex)) continue;
+    const n = parseInt(hex, 16), lat = num(a.lat), lon = num(a.lon);
+    if (n < HEX_MIN || n > HEX_MAX || lat === null || lon === null || (num(a.seen_pos) ?? 0) > 120) continue;
+    const tipo = String(a.t ?? "").trim().toUpperCase(), tierra = a.alt_baro === "ground";
+    const [rol, nombre] = POR_TIPO[tipo] ?? ["otro", String(a.desc || tipo || "Tipo no identificado")];
+    sale.push({ hex, vuelo: String(a.flight ?? "").trim(), matricula: String(a.r ?? "").trim(), tipo, nombre, rol,
+      lat, lon, tierra, alt: tierra ? 0 : num(a.alt_baro), vel: num(a.gs), rumbo: num(a.track) ?? num(a.true_heading) });
+  }
+  return sale;
+}
+
+let aire = { aviones: [], fuente: null, ultimo_ok: 0, error: null }, intento = 0, pidiendo = null;
+async function leerAviones() {
+  const errores = [];
+  for (const [fuente, url] of FUENTES) {
+    try {
+      const r = await fetch(url, { headers: AGENTE, signal: AbortSignal.timeout(12000) });
+      if (!r.ok) { await r.body?.cancel(); throw new Error("HTTP " + r.status); }
+      aire = { aviones: limpiar(await r.json()), fuente, ultimo_ok: ahora(), error: null };
+      return;
+    } catch (e) { errores.push(fuente + ": " + e.message); }
+  }
+  aire = { ...aire, error: errores.join(" | ") };
+}
+async function aviones() {
+  // Una consulta cada 12 s como máximo, aunque haya varios teléfonos mirando
+  if (!pidiendo && ahora() - intento >= 12) {
+    intento = ahora();
+    pidiendo = leerAviones().finally(() => pidiendo = null);
+  }
+  if (pidiendo) await pidiendo;
+  return { ...aire, ahora: ahora() };
+}
+
+const texto = (h) => h.replace(/<\/(p|h\d|li|div|figcaption)>|<br[^>]*>/gi, " ").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
+  .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+  .replace(/&nbsp;/g, " ").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+  .replace(/\s+/g, " ").trim();
+const etiqueta = (x, t) => (x.match(new RegExp(`<${t}[^>]*>([\\s\\S]*?)</${t}>`))?.[1] ?? "").replace(/<!\[CDATA\[|\]\]>/g, "");
+const REGION = /caribbean|cuba|guant[aá]namo|havana|gulf of (mexico|america)|florida/i;
+async function articulos(url) {
+  const r = await fetch(url, { headers: AGENTE, signal: AbortSignal.timeout(20000) });
+  if (!r.ok) { await r.body?.cancel(); throw new Error("HTTP " + r.status); }
+  return (await r.text()).split(/<item>/).slice(1).map((x) => ({
+    titulo: texto(etiqueta(x, "title")), url: texto(etiqueta(x, "link")),
+    fecha: new Date(texto(etiqueta(x, "pubDate"))).toJSON(), resumen: texto(etiqueta(x, "description")),
+    html: etiqueta(x, "content:encoded"),
+  })).filter((a) => a.fecha);
+}
+function flotaDe(items) {
+  const a = items.filter((i) => /tracker/i.test(i.titulo)).sort((x, y) => y.fecha.localeCompare(x.fecha))[0];
+  if (!a) return null;
+  const naves = new Map();
+  let zona = "";
+  // El informe separa las regiones con títulos del estilo "In the Caribbean Sea"
+  for (const parte of a.html.split(/(?=<h[1-4][^>]*>)/)) {
+    const t = texto(parte.match(/^<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/)?.[1] ?? "");
+    if (/^(in|off|near) /i.test(t)) zona = t;
+    if (!REGION.test(zona)) continue;
+    for (const m of texto(parte).matchAll(/\b(USS|USNS|USCGC) ([^()]{2,45}?) ?\(([A-Z][A-Z-]* ?-?\d+)\)/g)) {
+      if (!naves.has(m[3])) naves.set(m[3], { nombre: m[1] + " " + m[2], casco: m[3],
+        zona: /caribbean/i.test(zona) ? "Mar Caribe" : zona });
+    }
+  }
+  return { fecha: a.fecha, url: a.url, naves: [...naves.values()] };
+}
+let mar = { t: 0, flota: null, noticias: [] }, pidiendoMar = null;
+async function leerNavios() {
+  const [f, n] = await Promise.allSettled([
+    articulos("https://news.usni.org/category/fleet-tracker/feed").then(flotaDe),
+    articulos("https://news.usni.org/feed").then((l) => l.filter((a) => REGION.test(a.titulo + " " + a.resumen))
+      .slice(0, 6).map(({ titulo, url, fecha }) => ({ titulo, url, fecha }))),
+  ]);
+  const bien = f.status === "fulfilled" && n.status === "fulfilled";
+  for (const r of [f, n]) if (r.status === "rejected") console.log("USNI:", r.reason?.message);
+  mar = { t: ahora() - (bien ? 0 : 3300), flota: f.value ?? mar.flota, noticias: n.value ?? mar.noticias };
+}
+async function navios() {
+  if (!pidiendoMar && ahora() - mar.t > 3600) pidiendoMar = leerNavios().finally(() => pidiendoMar = null);
+  if (pidiendoMar) await pidiendoMar;
+  return { vistos: VISTOS, flota: mar.flota, noticias: mar.noticias };
+}
+
+const ICONO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#0b3c5d"/><path transform="translate(6 6) scale(1.5)" fill="#fff" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.500 5v2.200L13.500 14v5l2.600 1.800v1.700L12 21.400l-4.100 1.100v-1.700l2.600-1.800v-5L2 16.200V14l8.500-5V4.500c0-1.800.600-3 1.500-3z"/></svg>`;
+const MANIFIESTO = { name: "Aviones y navíos cerca de Cuba", short_name: "Cuba en vivo", start_url: "/", display: "standalone",
+  background_color: "#ffffff", theme_color: "#0b3c5d", icons: [{ src: "/icono.svg", sizes: "any", type: "image/svg+xml" }] };
+
+const json = (x) => Response.json(x, { headers: { "Cache-Control": "no-store" } });
+Deno.serve(async (req) => {
+  const ruta = new URL(req.url).pathname;
+  if (ruta === "/") return new Response(PAGINA, { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  if (ruta === "/api/aviones") return json(await aviones());
+  if (ruta === "/api/navios") return json(await navios());
+  if (ruta === "/manifest.json") return json(MANIFIESTO);
+  if (ruta === "/icono.svg") return new Response(ICONO, { headers: { "Content-Type": "image/svg+xml" } });
+  return new Response("No encontrado", { status: 404 });
+});
+
+const PAGINA = `<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Aviones y navíos cerca de Cuba</title>
+<link rel="manifest" href="/manifest.json"><link rel="icon" href="/icono.svg"><meta name="theme-color" content="#0b3c5d">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--ink:#14202b;--gris:#5a6975;--linea:#d5dce1;--mar:#0b3c5d;--rojo:#c2261c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;font:16px/1.45 system-ui,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:#fff}
+header{background:var(--mar);color:#fff;padding:12px 16px;display:flex;flex-wrap:wrap;gap:4px 20px;align-items:baseline}
+h1{font-size:20px;margin:0;line-height:1.2}h2{font-size:17px;margin:24px 0 8px}
+#sello{font-size:14px;margin-left:auto}#sello.mal{background:var(--rojo);padding:2px 8px;border-radius:4px}
+main{display:grid;grid-template-columns:minmax(0,1fr) 400px;height:calc(100vh - 50px)}
+#mapa{height:100%;background:#cfe0ea;z-index:0}
+aside{overflow-y:auto;padding:14px 16px 32px}
+.cifra{display:flex;gap:12px;align-items:center}.cifra b{font-size:52px;line-height:1;color:var(--mar)}
+.aviso{font-size:14px;color:var(--gris);margin:10px 0}
+.botones{display:flex;flex-wrap:wrap;gap:6px;margin:12px 0}
+button{font:inherit;font-size:14px;min-height:44px;padding:0 13px;border:1px solid var(--linea);background:#fff;color:var(--ink);border-radius:6px;cursor:pointer}
+button[aria-pressed=true]{background:var(--mar);color:#fff;border-color:var(--mar)}
+button:focus-visible,a:focus-visible{outline:3px solid #f2a900;outline-offset:1px}
+#lista button{display:flex;width:100%;text-align:left;gap:10px;align-items:center;border:0;border-bottom:1px solid var(--linea);border-radius:0;padding:9px 2px;font-size:15px}
+#lista small,#nov small{display:block;color:var(--gris);font-size:13px}
+.punto{width:12px;height:12px;border-radius:50%;flex:none}
+.perdido{opacity:.65}
+#horas{display:flex;align-items:flex-end;gap:2px;height:80px;border-bottom:1px solid var(--ink)}
+#horas i{flex:1;background:var(--mar);min-height:1px}#horas i.sin{background:repeating-linear-gradient(45deg,#dfe5e9 0 3px,#fff 3px 6px);height:100%}
+.eje{display:flex;justify-content:space-between;font-size:13px;color:var(--gris)}
+#nov{list-style:none;margin:0;padding:0}#nov li{padding:7px 0;border-bottom:1px solid var(--linea)}
+a{color:#0b5a8f}.leaflet-popup-content{font:14px/1.45 system-ui,sans-serif}
+.av{background:none;border:0}.av svg{display:block;filter:drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff)}
+@media(max-width:820px){main{display:block;height:auto}#mapa{height:52vh}aside{overflow:visible}#sello{margin-left:0;width:100%}}
+.pest{display:grid;grid-template-columns:1fr 1fr;margin-bottom:14px}.pest button{border-radius:0;font-size:16px}
+.barco{padding:10px 0;border-bottom:1px solid var(--linea)}.barco small{display:block;color:var(--gris);font-size:13px}
+.ir{display:block;min-height:44px;padding:11px 13px;margin:8px 0;border:1px solid var(--mar);border-radius:6px;text-decoration:none}
+[hidden]{display:none!important}</style></head><body>
+<header><h1>Aviones y navíos de EE. UU. cerca de Cuba</h1><span id="sello" role="status">Conectando…</span></header>
+<main><div id="mapa"></div><aside>
+<div class="pest"><button data-p="aire" aria-pressed="true">Aviones</button><button data-p="mar" aria-pressed="false">Navíos</button></div>
+<section id="aire">
+<div class="cifra"><b id="n">–</b><span id="ntxt">en vuelo y visibles</span></div>
+<p class="aviso"><strong>Pocos aviones en el mapa no significa calma.</strong> Muchos vuelos militares apagan el transpondedor, sobre todo en combate. Aquí solo sale lo que emite señal pública.</p>
+<div class="botones" id="zonas" aria-label="Zona"></div>
+<div class="botones" id="roles" aria-label="Tipo de avión"></div>
+<div id="lista"></div>
+<h2>Entradas recientes a la zona de Cuba</h2><ul id="nov"></ul>
+<p class="aviso">Datos: <a href="https://adsb.lol">adsb.lol</a> y <a href="https://adsb.fi">adsb.fi</a>. El tipo de avión y su función son aproximados. Uso personal, no comercial.</p>
+</section>
+<section id="mar" hidden>
+<p class="aviso"><strong>Los navíos no salen en vivo.</strong> Los buques de guerra casi nunca emiten su posición. Aquí ves lo último que publicó la prensa, con su fecha; el círculo del mapa es una zona aproximada.</p>
+<h2>Vistos cerca de Cuba</h2><div id="vistos"></div>
+<h2>Flota en el Caribe, según USNI News</h2><div id="flota"></div>
+<h2>Noticias navales sobre Cuba y el Caribe</h2><div id="notis"></div>
+<h2>Barcos con señal AIS, en vivo</h2>
+<p class="aviso">Incluye mercantes, cruceros y a veces guardacostas. Se abre en otro sitio.</p>
+<a class="ir" target="_blank" rel="noopener" href="https://www.marinetraffic.com/en/ais/home/centerx:-79/centery:22.5/zoom:6">Abrir MarineTraffic en Cuba</a>
+</section>
+</aside></main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>{
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const ROL={cisterna:['Cisterna','#b35c00'],vigilancia:['Vigilancia','#7b2fa0'],combate:['Combate','#c2261c'],helicoptero:['Helicóptero','#00796b'],transporte:['Transporte','#1f5fbf'],entrenamiento:['Entrenamiento','#6d6d00'],otro:['Otro','#4a5560']};
+const ZONA={cuba:['Cuba',[18.5,25.5,-86.5,-73]],region:['Florida y Caribe',[14,32,-92,-64]],mundo:['Mundo',[-90,90,-180,180]]};
+let zona='region',rol='',d=null,fallo=false;
+try{const z=localStorage.getItem('zona');if(ZONA[z])zona=z}catch{}
+let mapa=null,capa,marcas={};
+if(window.L){
+  mapa=L.map('mapa',{worldCopyJump:true});
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:12,attribution:'© OpenStreetMap'}).addTo(mapa);
+  capa=L.layerGroup().addTo(mapa);
+}else $('mapa').textContent='No se pudo cargar el mapa. Revisa la conexión a internet.';
+const encuadrar=()=>{if(!mapa)return;const z=ZONA[zona][1];zona==='mundo'?mapa.setView([25,-40],2):mapa.fitBounds([[z[0],z[2]],[z[1],z[3]]])};
+const en=a=>{const z=ZONA[zona][1];return a.lat>=z[0]&&a.lat<=z[1]&&a.lon>=z[2]&&a.lon<=z[3]};
+const hora=t=>new Date(t*1000).toLocaleTimeString('es',{hour:'2-digit',minute:'2-digit'});
+const nombre=a=>a.vuelo||a.matricula||a.hex.toUpperCase();
+const datos=a=>a.tierra?'En tierra':[a.alt==null?'':Math.round(a.alt*.3048).toLocaleString('es')+' m',a.vel==null?'':Math.round(a.vel*1.852)+' km/h'].filter(Boolean).join(' · ');
+const icono=(a,gris)=>L.divIcon({className:'av',iconSize:[28,28],html:\`<svg width="28" height="28" viewBox="0 0 24 24" style="opacity:\${gris?.45:1};transform:rotate(\${Number(a.rumbo)||0}deg)"><path fill="\${ROL[a.rol][1]}" d="M12 1.5c.9 0 1.5 1.2 1.5 3V9l8.5 5v2.2L13.5 14v5l2.6 1.8v1.7L12 21.4l-4.1 1.1v-1.7l2.6-1.8v-5L2 16.2V14l8.5-5V4.500c0-1.800.600-3 1.500-3z"/></svg>\`});
+const ficha=(a,p)=>\`<strong>\${esc(nombre(a))}</strong><br>\${esc(a.nombre)} · \${ROL[a.rol][0]}<br>\${esc(datos(a))}<br>\${p?'Señal perdida, visto a las '+hora(a.ts):'Matrícula '+esc(a.matricula||'desconocida')}<br><a target="_blank" rel="noopener" href="https://adsb.lol/?icao=\${esc(a.hex)}">Ver en adsb.lol</a>\`;
+function pintar(){
+  $('zonas').innerHTML=Object.entries(ZONA).map(([k,v])=>\`<button data-z="\${k}" aria-pressed="\${k===zona}">\${v[0]}</button>\`).join('');
+  if(!d)return;
+  const zonaV=d.aviones.filter(en),vivos=zonaV.filter(a=>!rol||a.rol===rol),
+    perd=zona==='mundo'?[]:d.perdidos.filter(a=>en(a)&&(!rol||a.rol===rol)).sort((a,b)=>b.ts-a.ts);
+  const c={};zonaV.forEach(a=>c[a.rol]=(c[a.rol]||0)+1);
+  $('roles').innerHTML=\`<button data-r="" aria-pressed="\${!rol}">Todos \${zonaV.length}</button>\`+Object.keys(ROL).filter(k=>c[k]||k===rol).map(k=>\`<button data-r="\${k}" aria-pressed="\${k===rol}">\${ROL[k][0]} \${c[k]||0}</button>\`).join('');
+  $('n').textContent=d.ultimo_ok?vivos.filter(a=>!a.tierra).length:'–';
+  $('ntxt').textContent='en vuelo y visibles · '+ZONA[zona][0]+(rol?' · '+ROL[rol][0]:'');
+  vivos.sort((a,b)=>a.tierra-b.tierra||a.rol.localeCompare(b.rol));
+  const fila=(a,p)=>\`<button data-h="\${esc(a.hex)}" class="\${p?'perdido':''}"><span class="punto" style="background:\${ROL[a.rol][1]}"></span><span><strong>\${esc(nombre(a))}</strong> \${esc(a.nombre)}<small>\${ROL[a.rol][0]} · \${p?'sin señal desde '+hora(a.ts):esc(datos(a))}</small></span></button>\`;
+  const total=vivos.length;
+  $('lista').innerHTML=(vivos.slice(0,150).map(a=>fila(a)).join('')+perd.map(a=>fila(a,1)).join(''))||\`<p class="aviso">\${d.ultimo_ok?'Ninguno emite señal pública en esta zona ahora mismo.':'Esperando los primeros datos…'}</p>\`;
+  if(total>150)$('lista').insertAdjacentHTML('beforeend',\`<p class="aviso">Y \${total-150} más en el mapa.</p>\`);
+  if(mapa){
+    const usados=new Set();
+    capa.eachLayer(l=>{if(l instanceof L.Polyline)capa.removeLayer(l)});
+    for(const [a,p] of [...vivos.map(a=>[a,0]),...perd.map(a=>[a,1])]){
+      usados.add(a.hex);const t=d.rastros[a.hex];
+      if(t&&t.length)L.polyline([...t,[a.lat,a.lon]],{color:ROL[a.rol][1],weight:2,opacity:p?.3:.65,interactive:false}).addTo(capa);
+      let m=marcas[a.hex];
+      if(!m){m=marcas[a.hex]=L.marker([a.lat,a.lon],{icon:icono(a,p),title:nombre(a)}).bindPopup('').addTo(capa)}
+      m.setLatLng([a.lat,a.lon]).setIcon(icono(a,p));m.setPopupContent(ficha(a,p));
+    }
+    for(const h in marcas)if(!usados.has(h)){capa.removeLayer(marcas[h]);delete marcas[h]}
+  }
+  $('nov').innerHTML=d.novedades.map(x=>\`<li><strong>\${esc(x.vuelo)}</strong> \${esc(x.nombre)}<small>\${hora(x.ts)}</small></li>\`).join('')||'<li><small>Ninguna desde que abriste la página.</small></li>';
+}
+let mem={};
+try{mem=JSON.parse(localStorage.getItem('mem'))||{}}catch{}
+mem.vistos??={};mem.nov??=[];mem.t??=0;
+// El telefono guarda las rutas y las senales perdidas de la ultima hora
+function recordar(x){
+  const t=x.ultimo_ok,hay=new Set(x.aviones.map(a=>a.hex)),C=ZONA.cuba[1],R=ZONA.region[1],q=(a,z)=>a.lat>=z[0]&&a.lat<=z[1]&&a.lon>=z[2]&&a.lon<=z[3];
+  if(t>mem.t){
+    const seguido=t-mem.t<900;
+    for(const a of x.aviones)if(q(a,R)){
+      const v=mem.vistos[a.hex],cub=q(a,C)&&!a.tierra;
+      if(cub&&seguido&&!(v&&v.cuba>t-900))mem.nov.unshift({ts:t,vuelo:nombre(a),nombre:a.nombre});
+      const r=(v?.r||[]).filter(y=>y[2]>t-3600);r.push([+a.lat.toFixed(3),+a.lon.toFixed(3),t]);
+      mem.vistos[a.hex]={a:{...a,ts:t},r:r.slice(-200),cuba:cub?t:v?.cuba||0};
+    }
+    for(const h in mem.vistos)if(mem.vistos[h].a.ts<t-3600)delete mem.vistos[h];
+    mem.nov=mem.nov.filter(n=>n.ts>t-86400).slice(0,30);mem.t=t;
+    try{localStorage.setItem('mem',JSON.stringify(mem))}catch{}
+  }
+  x.novedades=mem.nov;x.rastros={};x.perdidos=[];
+  for(const h in mem.vistos){const v=mem.vistos[h];x.rastros[h]=v.r.map(y=>[y[0],y[1]]);if(t&&!hay.has(h))x.perdidos.push(v.a)}
+  return x;
+}
+const fecha=s=>new Date(s).toLocaleDateString('es',{day:'numeric',month:'long',year:'numeric'});
+const link=(u,t)=>/^https:\\/\\//.test(u)?\`<a target="_blank" rel="noopener" href="\${esc(u)}">\${esc(t)}</a>\`:esc(t);
+let barcosOk=false;
+async function barcos(){
+  let b;try{const r=await fetch('/api/navios');if(!r.ok)throw 0;b=await r.json()}catch{if(!barcosOk)$('vistos').innerHTML='<p class="aviso">No se pudo cargar. Se reintentará en un minuto.</p>';setTimeout(barcos,60000);return}
+  $('vistos').innerHTML=b.vistos.map(v=>\`<div class="barco"><strong>\${esc(v.nombre)}</strong><br>\${esc(v.clase)}. \${esc(v.nota)}<small>Dato del \${fecha(v.fecha)} · \${link(v.url,v.medio)}</small></div>\`).join('');
+  $('flota').innerHTML=b.flota?\`<p class="aviso">Informe del \${fecha(b.flota.fecha)} · \${link(b.flota.url,'leer en USNI')}</p>\`+(b.flota.naves.map(n=>\`<div class="barco"><strong>\${esc(n.nombre)}</strong> (\${esc(n.casco)})<small>\${esc(n.zona)}</small></div>\`).join('')||'<p class="aviso">El informe no nombra navíos en el Caribe.</p>'):'<p class="aviso">USNI no respondió. <a target="_blank" rel="noopener" href="https://news.usni.org/category/fleet-tracker">Abrir el informe</a></p>';
+  $('notis').innerHTML=b.noticias.map(n=>\`<div class="barco">\${link(n.url,n.titulo)}<small>\${fecha(n.fecha)} · en inglés</small></div>\`).join('')||'<p class="aviso">Sin noticias recientes.</p>';
+  if(mapa&&!barcosOk)for(const v of b.vistos)if(v.lat)L.circle([v.lat,v.lon],{radius:v.radio*1000,color:'#0b3c5d',weight:2,dashArray:'6 5',fillOpacity:.1}).bindPopup(\`<strong>\${esc(v.nombre)}</strong><br>Zona aproximada, no posición actual<br>Dato del \${fecha(v.fecha)}\`).addTo(mapa);
+  barcosOk=true;setTimeout(barcos,1800000);
+}
+function sello(){
+  const s=$('sello');if(fallo){s.className='mal';s.textContent='Sin conexión con la app';return}
+  if(!d)return;const e=d.ultimo_ok?d.ahora-d.ultimo_ok:null,mal=!!d.error||e>90;
+  s.className=mal?'mal':'';s.title=d.error||'';
+  s.textContent=e==null?(d.error?'No hay conexión con las fuentes de datos':'Buscando datos…'):mal?'Datos atrasados: última lectura '+hora(d.ultimo_ok):'En vivo · '+hora(d.ultimo_ok)+' · '+d.fuente;
+}
+async function leer(){
+  if(document.hidden){setTimeout(leer,3000);return}
+  try{const r=await fetch('/api/aviones',{cache:'no-store'});if(!r.ok)throw 0;d=recordar(await r.json());fallo=false}catch{fallo=true}
+  sello();if(!fallo)pintar();setTimeout(leer,d&&d.ultimo_ok?10000:2500);
+}
+document.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.p){for(const x of document.querySelectorAll('[data-p]'))x.setAttribute('aria-pressed',x===b);$('aire').hidden=b.dataset.p!=='aire';$('mar').hidden=b.dataset.p!=='mar'}
+  else if(b.dataset.z){zona=b.dataset.z;try{localStorage.setItem('zona',zona)}catch{}encuadrar();pintar()}
+  else if(b.dataset.r!==undefined){rol=b.dataset.r;pintar()}
+  else if(b.dataset.h&&mapa&&marcas[b.dataset.h]){const m=marcas[b.dataset.h];mapa.setView(m.getLatLng(),Math.max(mapa.getZoom(),7));m.openPopup();if(innerWidth<=820)$('mapa').scrollIntoView()}
+});
+encuadrar();pintar();leer();barcos();
+}</script></body></html>`;
