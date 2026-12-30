@@ -82,7 +82,7 @@ async function aviones() {
     pidiendo = leerAviones().finally(() => pidiendo = null);
   }
   if (pidiendo) await pidiendo;
-  return { ...aire, ahora: ahora(), avisos: { activo: !!CANAL, despierto: DESPIERTO, desde: ARRANQUE, lista: registro } };
+  return { ...aire, ahora: ahora(), avisos: { activo: !!CANAL, despierto: DESPIERTO, desde: ARRANQUE, lista: registro, envio: { ...envio, pendientes: pendientes.length, largo: CANAL.length, cuenta: !!FICHA } } };
 }
 
 const texto = (h) => h.replace(/<\/(p|h\d|li|div|figcaption)>|<br[^>]*>/gi, " ").replace(/<[^>]*>/g, "").replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(+n))
@@ -143,6 +143,8 @@ async function navios() {
 // NTFY_TOPIC: nombre secreto del canal de ntfy. Va en las variables de Render, nunca en este archivo.
 // MANTENER_DESPIERTO=si: la app se visita a sí misma para que el plan gratuito no la duerma.
 const CANAL = /^[-_A-Za-z0-9]{8,64}$/.test(process.env.NTFY_TOPIC?.trim() ?? "") ? process.env.NTFY_TOPIC.trim() : "";
+// NTFY_TOKEN (opcional): ficha de una cuenta gratuita de ntfy, para tener cupo propio y no el compartido de Render.
+const FICHA = process.env.NTFY_TOKEN?.trim() ?? "";
 const URL_APP = process.env.RENDER_EXTERNAL_URL || "";
 const DESPIERTO = /^s[ií]$/i.test(process.env.MANTENER_DESPIERTO?.trim() ?? "") && !!URL_APP;
 const CADA = Number(process.env.VIGILAR_CADA_MS) || 20000;
@@ -166,25 +168,27 @@ function lugar(a) {
 const deBase = (a) => km(a.lat, a.lon, 19.91, -75.15) < 45;
 
 const registro = [], pendientes = [], casos = new Map();
-let enviando = false, corte = false;
+let enviando = false, corte = false, esperar = 0, espera = 30;
+const envio = { ultimo: 0, enviados: 0, error: null };
 function encolar(title, message, priority, tags) {
   if (!CANAL) return;
   pendientes.push({ topic: CANAL, title, message, priority, tags, ...(URL_APP && { click: URL_APP }) });
   if (pendientes.length > 20) pendientes.shift();
 }
 async function enviar() {
-  if (enviando) return;
+  if (enviando || !pendientes.length || ahora() < esperar) return;
   enviando = true;
   try {
     while (pendientes.length) {
       const m = pendientes[0];
       const r = await fetch("https://ntfy.sh/", { method: "POST", body: JSON.stringify(m),
-        headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout(12000) });
+        headers: { "Content-Type": "application/json", ...(FICHA && { Authorization: "Bearer " + FICHA }) }, signal: AbortSignal.timeout(12000) });
+      if (!r.ok) throw new Error("HTTP " + r.status + " " + (await r.text()).slice(0, 200));
       await r.body?.cancel();
-      if (!r.ok) throw new Error("HTTP " + r.status);
       if (pendientes[0] === m) pendientes.shift();
+      envio.ultimo = ahora(); envio.enviados++; envio.error = null; espera = 30;
     }
-  } catch (e) { console.log("ntfy no aceptó el aviso, se reintentará:", e.message); }
+  } catch (e) { envio.error = e.message; esperar = ahora() + espera; espera = Math.min(espera * 2, 300); console.log("ntfy no aceptó el aviso, se reintentará:", e.message); }
   finally { enviando = false; }
 }
 
@@ -355,7 +359,7 @@ function pintar(){
     for(const h in marcas)if(!usados.has(h)){capa.removeLayer(marcas[h]);delete marcas[h]}
   }
   const v=d.avisos;
-  $('avi').textContent=(v.activo?(v.despierto?'Avisos al celular activos, día y noche.':'Avisos al celular activos solo mientras la app está despierta.'):'Avisos al celular sin configurar.')+' El límite es la línea roja: 12 millas náuticas. Registro desde el '+new Date(v.desde*1000).toLocaleString('es',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.';
+  $('avi').textContent=(v.activo?(v.despierto?'Avisos al celular activos, día y noche.':'Avisos al celular activos solo mientras la app está despierta.'):'Avisos al celular sin configurar.')+(v.envio.error?' Atención: ntfy está rechazando los avisos y no están llegando.':'')+' El límite es la línea roja: 12 millas náuticas. Registro desde el '+new Date(v.desde*1000).toLocaleString('es',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})+'.';
   $('nov').innerHTML=v.lista.map(x=>\`<li><strong>\${esc(x.vuelo)}</strong> \${esc(x.nombre)}<small>\${new Date(x.ts*1000).toLocaleString('es',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})} · \${esc(x.lugar)}\${x.base?' · puede ser tráfico de la base':''}</small></li>\`).join('')||'<li><small>Ninguna detectada.</small></li>';
 }
 let mem={};
